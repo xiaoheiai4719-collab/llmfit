@@ -1324,6 +1324,45 @@ const MODEL_TABLE_WIDTHS: [Constraint; 15] = [
     Constraint::Min(10),                           // use case
 ];
 
+// Preserve all existing columns at narrower widths. Downloads is a display-only
+// column, not a fit/rank signal or a new sortable criterion.
+fn show_downloads_column(area: Rect) -> bool {
+    area.width >= 160
+}
+
+fn model_table_widths(area: Rect) -> Vec<Constraint> {
+    let mut widths = MODEL_TABLE_WIDTHS.to_vec();
+    if show_downloads_column(area) {
+        widths.push(Constraint::Length(8));
+    }
+    widths
+}
+
+fn compact_downloads(count: Option<u64>) -> String {
+    let Some(count) = count.filter(|count| *count > 0) else {
+        return "—".to_string();
+    };
+    for (unit, suffix) in [
+        (1_000_000_000_000_000_000, "E"),
+        (1_000_000_000_000_000, "P"),
+        (1_000_000_000_000, "T"),
+        (1_000_000_000, "B"),
+        (1_000_000, "M"),
+        (1_000, "K"),
+    ] {
+        if count >= unit {
+            let whole = count / unit;
+            let tenth = (count % unit) / (unit / 10);
+            return if whole < 10 && tenth != 0 {
+                format!("{whole}.{tenth}{suffix}")
+            } else {
+                format!("{whole}{suffix}")
+            };
+        }
+    }
+    count.to_string()
+}
+
 /// Match Table's border, highlight symbol, and default column spacing
 pub(crate) fn model_table_columns(area: Rect) -> [Rect; 15] {
     let inner = area.inner(Margin::new(1, 1));
@@ -1331,11 +1370,14 @@ pub(crate) fn model_table_columns(area: Rect) -> [Rect; 15] {
         .areas(Rect::new(0, 0, inner.width, 1));
     // Table solves column constraints at the origin before translating them
     // Match that exactly, including rounding in narrow terminals
-    let columns: [Rect; 15] = Layout::horizontal(MODEL_TABLE_WIDTHS)
+    let columns = Layout::horizontal(model_table_widths(area))
         .flex(Flex::Start)
         .spacing(1)
-        .areas(columns);
-    columns.map(|column| Rect::new(inner.x + column.x, inner.y, column.width, 1))
+        .split(columns);
+    std::array::from_fn(|i| {
+        let column = columns[i];
+        Rect::new(inner.x + column.x, inner.y, column.width, 1)
+    })
 }
 
 /// Visible range for the model table's single-line rows. Keep the widget offset
@@ -1367,10 +1409,14 @@ pub(crate) fn model_table_viewport(
 
 fn draw_table(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
     let rank_preset = app.sort_column.rank_preset();
-    let mut header_names = [
+    let mut header_names = vec![
         "", "Inst", "Model", "Provider", "Params", "Score", "tok/s*", "Quant", "Disk", "Mode",
         "Mem %", "Ctx", "Date", "Fit", "Use Case",
     ];
+    let show_downloads = show_downloads_column(area);
+    if show_downloads {
+        header_names.push("HF dl");
+    }
     // Under a ranking preset the Score column shows the preset's mix.
     if rank_preset.is_some() {
         header_names[5] = "Mix";
@@ -1378,7 +1424,9 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
     let sort_col_idx = app.sorted_table_column();
     let in_select_mode = app.input_mode == InputMode::Select;
     let header_cells = header_names.iter().enumerate().map(|(i, h)| {
-        if in_select_mode && app.select_column == i {
+        if i == MODEL_TABLE_WIDTHS.len() {
+            Cell::from(*h).style(Style::default().fg(tc.muted).add_modifier(Modifier::BOLD))
+        } else if in_select_mode && app.select_column == i {
             Cell::from(format!("▸{}◂", h)).style(
                 Style::default()
                     .fg(tc.fg)
@@ -1420,7 +1468,11 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
         Constraint::Min(10),    // use case
     ];
 
-    let model_col_chars = model_col_text_width(area, widths);
+    let model_col_chars = if show_downloads {
+        usize::from(model_table_columns(area)[2].width.saturating_sub(1))
+    } else {
+        model_col_text_width(area, widths)
+    };
 
     // Two border lines and one header line leave the rest for model rows.
     let viewport = model_table_viewport(
@@ -1568,7 +1620,7 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
                 matched_gguf_provider(&fit.model, &app.providers, &app.selected_providers);
             gguf_marked_on_screen |= matched_gguf.is_some();
 
-            Row::new(vec![
+            let mut cells = vec![
                 Cell::from(marker).style(Style::default().fg(color)),
                 Cell::from(installed_icon).style(Style::default().fg(installed_color)),
                 Cell::from(model_text).style(Style::default().fg(tc.fg)),
@@ -1608,8 +1660,16 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
                 .style(Style::default().fg(tc.muted)),
                 Cell::from(fit.fit_text().to_string()).style(Style::default().fg(color)),
                 Cell::from(fit.use_case.label().to_string()).style(Style::default().fg(tc.muted)),
-            ])
-            .style(row_style)
+            ];
+            if show_downloads {
+                cells.push(
+                    Cell::from(compact_downloads(
+                        app.hf_downloads.get(&fit.model.name).copied(),
+                    ))
+                    .style(Style::default().fg(tc.muted)),
+                );
+            }
+            Row::new(cells).style(row_style)
         })
         .collect();
 
@@ -1646,7 +1706,7 @@ fn draw_table(frame: &mut Frame, app: &App, area: Rect, tc: &ThemeColors) {
         );
     }
 
-    let table = Table::new(rows, MODEL_TABLE_WIDTHS)
+    let table = Table::new(rows, model_table_widths(area))
         .header(header)
         .block(table_block)
         .row_highlight_style(
@@ -2444,6 +2504,16 @@ fn detail_metadata_lines<'a>(app: &'a App, fit: &'a ModelFit, tc: &ThemeColors) 
         Line::from(vec![
             Span::styled("  Provider:    ", Style::default().fg(tc.muted)),
             Span::styled(&fit.model.provider, Style::default().fg(tc.fg)),
+        ]),
+        Line::from(vec![
+            Span::styled("  HF downloads:", Style::default().fg(tc.muted)),
+            Span::styled(
+                app.hf_downloads
+                    .get(&fit.model.name)
+                    .map(|count| format!(" {count} (catalog)"))
+                    .unwrap_or_else(|| " — (zero or unavailable)".to_string()),
+                Style::default().fg(tc.fg),
+            ),
         ]),
         Line::from(vec![
             Span::styled("  Parameters:  ", Style::default().fg(tc.muted)),
@@ -8172,6 +8242,90 @@ mod tests {
             );
             assert_eq!(row.spans[1].style.fg, Some(color), "context {ctx}");
         }
+    }
+
+    #[test]
+    fn downloads_format_reports_catalog_count_without_inventing_zero() {
+        for (count, text) in [
+            (None, "—"),
+            (Some(0), "—"),
+            (Some(337), "337"),
+            (Some(12_345), "12K"),
+            (Some(1_400_000), "1.4M"),
+            (Some(u64::MAX), "18E"),
+        ] {
+            assert_eq!(compact_downloads(count), text);
+        }
+    }
+
+    #[test]
+    fn downloads_render_in_wide_table_and_detail_without_changing_order() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = crate::tui_app::App::for_test(
+            llmfit_core::hardware::SystemSpecs {
+                total_ram_gb: 16.0,
+                available_ram_gb: 12.0,
+                total_cpu_cores: 8,
+                cpu_name: "Test CPU".to_string(),
+                has_gpu: false,
+                gpu_vram_gb: None,
+                total_gpu_vram_gb: None,
+                gpu_available_gb: None,
+                gpu_name: None,
+                gpu_count: 0,
+                unified_memory: false,
+                backend: llmfit_core::hardware::GpuBackend::CpuX86,
+                gpus: Vec::new(),
+                cluster_mode: false,
+                cluster_node_count: 0,
+                cluster_node_gpu_counts: Vec::new(),
+            },
+            None,
+            None,
+        );
+        assert!(app.all_fits.len() >= 2);
+        assert!(
+            !app.hf_downloads.is_empty(),
+            "embedded catalog counts reach the App"
+        );
+        app.filtered_fits = vec![0, 1];
+        app.selected_row = 0;
+        app.hf_downloads.clear();
+        let name = app.all_fits[0].model.name.clone();
+        app.hf_downloads.insert(name, 1_400_000);
+        let tc = app.theme.colors();
+        let rows = |width| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 8)).expect("terminal");
+            terminal
+                .draw(|f| draw_table(f, &app, f.area(), &tc))
+                .expect("draw");
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .chunks(usize::from(width))
+                .map(|row| row.iter().map(|c| c.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        let wide = rows(160);
+        assert!(wide[1].contains("HF dl"), "{wide:?}");
+        assert!(wide[2].contains("1.4M"), "{wide:?}");
+        assert!(wide[3].contains("—"), "{wide:?}");
+        assert!(!rows(159)[1].contains("HF dl"));
+        assert_eq!(app.filtered_fits, vec![0, 1]);
+        let details = detail_metadata_lines(&app, &app.all_fits[0], &tc);
+        let text: String = details
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(text.contains("1400000 (catalog)"));
+        let absent: String = detail_metadata_lines(&app, &app.all_fits[1], &tc)
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(absent.contains("zero or unavailable"));
     }
 
     #[test]

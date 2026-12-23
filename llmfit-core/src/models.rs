@@ -1986,6 +1986,9 @@ pub(crate) struct CatalogModel {
     pub model: LlmModel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline_tag: Option<String>,
+    /// Recorded catalog download count; zero and missing are indistinguishable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_downloads: Option<u64>,
 }
 
 impl CatalogModel {
@@ -1997,6 +2000,7 @@ impl CatalogModel {
 pub struct ModelDatabase {
     models: Vec<LlmModel>,
     pipeline_tags: std::collections::HashMap<String, String>,
+    hf_downloads: std::collections::HashMap<String, u64>,
 }
 
 impl Default for ModelDatabase {
@@ -2279,6 +2283,7 @@ fn catalog_model_from_entry(e: HfModelEntry) -> CatalogModel {
     CatalogModel {
         model,
         pipeline_tag: e.pipeline_tag,
+        hf_downloads: (e.hf_downloads > 0).then_some(e.hf_downloads),
     }
 }
 
@@ -2450,6 +2455,7 @@ fn load_embedded() -> Vec<CatalogModel> {
     models.extend(onnx_models.into_iter().map(|model| CatalogModel {
         model,
         pipeline_tag: None,
+        hf_downloads: None,
     }));
     models
 }
@@ -2631,6 +2637,7 @@ impl ModelDatabase {
 
     fn from_catalog(entries: Vec<CatalogModel>) -> Self {
         let mut pipeline_tags = std::collections::HashMap::new();
+        let mut hf_downloads = std::collections::HashMap::new();
         let mut models: Vec<_> = entries
             .into_iter()
             .map(|entry| {
@@ -2641,6 +2648,9 @@ impl ModelDatabase {
                     .filter(|tag| !tag.is_empty() && *tag != "unknown")
                 {
                     pipeline_tags.insert(entry.model.name.clone(), tag.to_owned());
+                }
+                if let Some(count) = entry.hf_downloads.filter(|count| *count > 0) {
+                    hf_downloads.insert(entry.model.name.clone(), count);
                 }
                 entry.model
             })
@@ -2653,6 +2663,7 @@ impl ModelDatabase {
         ModelDatabase {
             models,
             pipeline_tags,
+            hf_downloads,
         }
     }
 
@@ -2661,6 +2672,12 @@ impl ModelDatabase {
     /// and do not guarantee that a particular runtime supports the task.
     pub fn pipeline_tag(&self, name: &str) -> Option<&str> {
         self.pipeline_tags.get(name).map(String::as_str)
+    }
+
+    /// Positive counts from the catalog snapshot, keyed by exact model name.
+    /// Zero cannot be distinguished from an unavailable count in the source.
+    pub fn hf_downloads(&self) -> &std::collections::HashMap<String, u64> {
+        &self.hf_downloads
     }
 
     pub fn get_all_models(&self) -> &Vec<LlmModel> {
@@ -3051,6 +3068,25 @@ mod tests {
                 rows.into_iter().map(catalog_model_from_entry).collect(),
             );
             assert_eq!(db.pipeline_tag("acme/CustomNet-7B"), expected);
+        }
+    }
+
+    #[test]
+    fn catalog_download_counts_keep_exact_identity_and_ambiguous_zero() {
+        for (count, expected) in [(0, None), (337, Some(337)), (1_400_000, Some(1_400_000))] {
+            let mut entries: Vec<HfModelEntry> = serde_json::from_str(CUSTOM_ENTRY_JSON).unwrap();
+            entries[0].hf_downloads = count;
+            let entry = catalog_model_from_entry(entries.remove(0));
+            // Persisted older cache records need no migration; the count stays
+            // with the exact row, not a similarly named repo or model family.
+            let entry: CatalogModel =
+                serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+            let db = ModelDatabase::from_catalog(vec![entry]);
+            assert_eq!(
+                db.hf_downloads().get("acme/CustomNet-7B").copied(),
+                expected
+            );
+            assert!(!db.hf_downloads().contains_key("another/CustomNet-7B"));
         }
     }
 
@@ -4298,6 +4334,7 @@ mod tests {
         // Every space-separated term must match one of name, provider or size
         let small = ModelDatabase {
             pipeline_tags: Default::default(),
+            hf_downloads: Default::default(),
             models: vec![
                 sanitization_test_model("acme/Zork-Llama", "8B", Some(8_000_000_000), 6.0),
                 sanitization_test_model("acme/Zork-Llama", "1B", Some(1_000_000_000), 1.0),

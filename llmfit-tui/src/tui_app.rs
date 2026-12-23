@@ -1194,6 +1194,7 @@ pub struct App {
     // Data
     pub specs: SystemSpecs,
     pub all_fits: Vec<ModelFit>,
+    pub(crate) hf_downloads: HashMap<String, u64>,
     pub filtered_fits: Vec<usize>, // indices into all_fits
     pub providers: Vec<String>,
     pub selected_providers: Vec<bool>,
@@ -1949,6 +1950,7 @@ impl App {
             cursor_position,
             specs,
             all_fits,
+            hf_downloads: db.hf_downloads().clone(),
             filtered_fits: (0..filtered_count).collect(),
             providers: model_providers,
             selected_providers,
@@ -5319,6 +5321,7 @@ impl App {
     /// parameters the visible numbers were built from (issue #969).
     fn rebuild_fits(&mut self) {
         let db = Self::model_database(self.persist_user_state);
+        self.hf_downloads = db.hf_downloads().clone();
 
         self.backend_hidden_count =
             llmfit_core::analysis::backend_hidden_count(db.get_all_models(), &self.specs);

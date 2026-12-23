@@ -108,16 +108,21 @@ pub(crate) fn load_catalog_cache() -> Vec<CatalogModel> {
 }
 
 /// Persist a model list to the cache file, creating the directory if needed.
-/// Retains recorded pipeline tags for models with the same exact name.
+/// Retains recorded pipeline tags and download counts for models with the same exact name.
 pub fn save_cache(models: &[LlmModel]) -> Result<(), String> {
-    let tags: HashMap<_, _> = load_catalog_cache()
+    let previous: HashMap<_, _> = load_catalog_cache()
         .into_iter()
-        .filter_map(|entry| Some((entry.model.name, entry.pipeline_tag?)))
+        .map(|entry| (entry.model.name.clone(), entry))
         .collect();
     let entries: Vec<_> = models
         .iter()
         .map(|model| CatalogModel {
-            pipeline_tag: tags.get(&model.name).cloned(),
+            pipeline_tag: previous
+                .get(&model.name)
+                .and_then(|entry| entry.pipeline_tag.clone()),
+            hf_downloads: previous
+                .get(&model.name)
+                .and_then(|entry| entry.hf_downloads),
             model: model.clone(),
         })
         .collect();
@@ -1012,6 +1017,7 @@ fn catalog_model_from_hf_with(
     Some(CatalogModel {
         model,
         pipeline_tag: hf.pipeline_tag,
+        hf_downloads: None,
     })
 }
 
@@ -1173,6 +1179,11 @@ mod tests {
                 Some("translation")
             );
             assert_eq!(db.pipeline_tag("another-publisher/fixture-model"), None);
+            assert_eq!(db.hf_downloads().get("fixture/fixture-model"), Some(&337));
+            assert_eq!(
+                db.hf_downloads().get("another-publisher/fixture-model"),
+                None
+            );
             return;
         }
 
@@ -1186,7 +1197,7 @@ mod tests {
             "models": [{
                 "name": "fixture/fixture-model", "provider": "fixture", "parameter_count": "1B",
                 "min_ram_gb": 1.0, "recommended_ram_gb": 2.0, "quantization": "F16",
-                "context_length": 1024, "use_case": "General purpose", "pipeline_tag": "translation"
+                "context_length": 1024, "use_case": "General purpose", "pipeline_tag": "translation", "hf_downloads": 337
             }]
         });
         std::fs::write(cache.join("hf_models_cache.json"), fixture.to_string()).unwrap();

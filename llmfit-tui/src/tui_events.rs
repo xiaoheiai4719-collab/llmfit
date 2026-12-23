@@ -2698,6 +2698,12 @@ mod tests {
         let fit = app.fit_filter;
         let availability = app.availability_filter;
         let y = crate::tui_ui::app_layout(&app, area)[2].y + 1;
+        let downloads = rendered_position_in(&mut app, area, "HF dl", y..y + 1);
+        let sort = app.sorted_table_column();
+        let selection = app.select_column;
+        assert!(!click_at(&mut app, area, downloads.x, downloads.y));
+        assert_eq!(app.sorted_table_column(), sort);
+        assert_eq!(app.select_column, selection);
         for (column, label) in [
             (1, "Inst"),
             (2, "Model"),
